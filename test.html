@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Geography Quiz — All Same-Category Answers</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
+    <style>
+        * { margin:0; padding:0; box-sizing:border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: linear-gradient(135deg,#667eea 0%,#764ba2 100%);
+            min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px;
+        }
+        .quiz-container { background:white; border-radius:20px; box-shadow:0 20px 40px rgba(0,0,0,0.1); max-width:1100px; width:100%; overflow:hidden; }
+        .header { background:linear-gradient(135deg,#2196F3,#1976D2); color:white; padding:18px; text-align:center; }
+        .progress { display:flex; justify-content:space-between; font-size:1rem; opacity:0.95; }
+        .map-container { height:520px; border-bottom:3px solid #f0f0f0; position:relative; }
+        #map { height:100%; width:100%; }
+        .question-section { padding:22px 28px; }
+        .hint-box { background:#e3f2fd; border-left:4px solid #2196F3; padding:12px; margin-bottom:18px; border-radius:0 8px 8px 0; }
+        /* grid adapted to handle many options */
+        .options-grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:18px; align-items:start; }
+        .option-btn { padding:12px; border:2px solid #e0e0e0; border-radius:10px; background:white; cursor:pointer; font-size:0.95rem; font-weight:600; transition:all .18s; text-align:left; position:relative; white-space:normal; }
+        .option-btn:hover:not(:disabled) { border-color:#2196F3; background:#f3f9ff; transform:translateY(-2px); }
+        .option-btn.correct { border-color:#4caf50; background:#e8f5e8; color:#2e7d32; }
+        .option-btn.incorrect { border-color:#f44336; background:#ffebee; color:#c62828; }
+        .option-btn.neutral { border-color:#e0e0e0; background:#f5f5f5; color:#757575; }
+        .option-btn:disabled { cursor:not-allowed; opacity:0.95; }
+        .result-indicator { position:absolute; right:12px; top:50%; transform:translateY(-50%); font-size:1.1rem; }
+        .controls { text-align:center; margin-top:10px; }
+        .result-message { font-size:1.1rem; font-weight:700; margin-bottom:12px; padding:12px; border-radius:8px; display:inline-block; }
+        .result-message.correct { background:#e8f5e8; color:#2e7d32; border:1px solid #4caf50; }
+        .result-message.incorrect { background:#ffebee; color:#c62828; border:1px solid #f44336; }
+        .btn { background:#2196F3; color:white; border:none; padding:10px 18px; border-radius:8px; font-size:1rem; font-weight:700; cursor:pointer; margin:6px; }
+        .btn:hover { background:#1976D2; }
+        .btn-restart { background:#ff9800; }
+        .final-score { text-align:center; padding:36px 30px; }
+        .score-display { font-size:2.6rem; font-weight:900; margin:16px 0; }
+        .score-excellent { color:#4caf50; } .score-good { color:#ff9800; } .score-poor { color:#f44336; }
+
+        /* pulsing mystery marker */
+        .mystery-marker { background:#ff4444; border:3px solid #fff; border-radius:50%; width:20px; height:20px; box-shadow:0 2px 6px rgba(0,0,0,0.3); animation:pulse 2s infinite; }
+        @keyframes pulse { 0%{transform:scale(1);opacity:1}50%{transform:scale(1.2);opacity:0.7}100%{transform:scale(1);opacity:1} }
+
+        /* tooltip style for the Test Location badge */
+        .leaflet-tooltip.test-tooltip {
+            background:#fff; color:#e65100; border:1px solid #ff9800; font-weight:800;
+            padding:4px 8px; border-radius:6px; box-shadow:0 2px 6px rgba(0,0,0,0.12);
+        }
+
+        .leaflet-popup-content { font-family:inherit; font-size:13px; }
+        /* small screens: reduce button padding */
+        @media (max-width:600px) {
+            .options-grid { grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); }
+            .map-container { height:360px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="quiz-container">
+        <div class="header">
+            <div class="progress">
+                <span><strong><span id="current-q">1</span></strong> of <strong><span id="total-q">0</span></strong></span>
+                <span>Score: <strong><span id="score">0</span></strong>/<strong><span id="total-score">0</span></strong></span>
+            </div>
+        </div>
+
+        <div class="map-container"><div id="map"></div></div>
+
+        <div id="question-section" class="question-section">
+            <div id="hint-box" class="hint-box"><span id="hint-text"></span></div>
+            <div id="options-grid" class="options-grid" aria-live="polite"></div>
+
+            <div class="controls">
+                <div id="result-message" style="display:none;"></div>
+                <button id="next-btn" class="btn" style="display:none;">Next</button>
+                <button id="restart-btn" class="btn btn-restart" onclick="restartQuiz()">Restart</button>
+            </div>
+        </div>
+
+        <div id="final-score" class="final-score" style="display:none;">
+            <div id="final-score-display" class="score-display"></div>
+            <div id="final-message"></div>
+            <button class="btn" onclick="restartQuiz()">Play Again</button>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+    <script>
+        // ---------- LOCATIONS (with type: 'city' | 'water' | 'country') ----------
+        const locations = [
+            // Cities
+            { name: 'Vancouver', lat: 49.2827, lng: -123.1207, type: 'city', description: 'safe drug supply, homelessness, biggest/busiest port in Canada', region: 'NA' },
+            { name: 'Toronto', lat: 43.6532, lng: -79.3832, type: 'city', description: 'TIFF, capital of Ontario, financial centre of Canada, multiculturalism', region: 'NA' },
+            { name: 'Edmonton', lat: 53.5461, lng: -113.4938, type: 'city', description: 'Alberta politics and Canada/USA relations - threats to national unity', region: 'NA' },
+            { name: 'Ottawa', lat: 45.4215, lng: -75.6972, type: 'city', description: 'capital of Canada - political centre of Canada', region: 'NA' },
+            { name: 'The Hague', lat: 52.0705, lng: 4.3007, type: 'city', description: 'World Court/International Criminal Court', region: 'Europe' },
+            { name: 'Kyiv', lat: 50.4501, lng: 30.5234, type: 'city', description: 'capital of Ukraine (war)', region: 'Europe' },
+            { name: 'Moscow', lat: 55.7558, lng: 37.6176, type: 'city', description: 'capital of Russia - political centre of Russia (Putin), most populous city in Russia', region: 'Europe' },
+            { name: 'New York City', lat: 40.7128, lng: -74.0060, type: 'city', description: 'UN Headquarters, NY Stock Exchange, most populous US city', region: 'NA' },
+            { name: 'Washington, D.C.', lat: 38.9072, lng: -77.0369, type: 'city', description: 'capital of USA - politics, trade, and Trump', region: 'NA' },
+            { name: 'Beijing', lat: 39.9042, lng: 116.4074, type: 'city', description: 'capital of China (economics, politics, culture)', region: 'Asia' },
+
+            // Water bodies
+            { name: 'Great Lakes', lat: 44.5, lng: -82.0, type: 'water', description: 'trade, US/Canada relations, freshwater supply', region: 'NA' },
+            { name: 'St. Lawrence River / Seaway', lat: 46.8, lng: -71.2, type: 'water', description: 'Provides passageway to ports in Canada and the USA (e.g., Toronto, Detroit)', region: 'NA' },
+            { name: 'Northwest Passage', lat: 74.0, lng: -105.0, type: 'water', description: 'trade, sovereignty, climate change, defence', region: 'NA' },
+            { name: 'South China Sea', lat: 15.0, lng: 113.0, type: 'water', description: 'territorial tensions; oil and natural gas reserves', region: 'Asia' },
+            { name: 'Gulf of Aden / Red Sea', lat: 12.5, lng: 48.0, type: 'water', description: 'key trade/shipping route; piracy; Houthi attacks', region: 'Africa/Asia' },
+            { name: 'Mediterranean Sea', lat: 35.0, lng: 18.0, type: 'water', description: 'migrants, trade, aid route, fisheries', region: 'Europe/Africa/Asia' },
+            { name: 'Black Sea', lat: 43.5, lng: 34.0, type: 'water', description: 'conflict (Russia/Ukraine), strategic ports/trade', region: 'Europe' },
+            { name: 'Amazon River', lat: -3.0, lng: -60.0, type: 'water', description: 'biodiversity, climate regulation', region: 'SA' },
+            { name: 'Suez Canal', lat: 30.5, lng: 32.3, type: 'water', description: 'key trade route connecting Mediterranean to the Red Sea', region: 'Africa/Asia' },
+            { name: 'Panama Canal', lat: 9.08, lng: -79.68, type: 'water', description: 'key trade route between Atlantic and Pacific Oceans', region: 'NA/SA' },
+
+            // Countries & territories
+            { name: 'Israel', lat: 31.5, lng: 34.8, type: 'country', description: 'Israel-Hamas War; complex history; strategic Western ally in Middle East', region: 'Asia' },
+            { name: 'Palestinian Territories (Gaza & West Bank)', lat: 31.9, lng: 35.2, type: 'country', description: 'Israel-Hamas war; complex history; mixed control', region: 'Asia' },
+            { name: 'Ukraine (country)', lat: 49.0, lng: 32.0, type: 'country', description: 'Russia-Ukraine war', region: 'Europe' },
+            { name: 'Sudan', lat: 15.0, lng: 30.0, type: 'country', description: 'Civil War; oil, gas and mineral resources', region: 'Africa' },
+            { name: 'Iran', lat: 32.0, lng: 53.0, type: 'country', description: 'nuclear program; regional relations', region: 'Asia' },
+            { name: 'Brazil', lat: -10.0, lng: -55.0, type: 'country', description: 'large economy; Amazon rainforest; biodiversity', region: 'SA' },
+            { name: 'Mexico', lat: 23.0, lng: -102.0, type: 'country', description: 'trade partner with US; migration & cartel challenges', region: 'NA' },
+            { name: 'Venezuela', lat: 8.0, lng: -66.0, type: 'country', description: 'human rights, oil, disputed elections, drug cartels', region: 'SA' },
+            { name: 'Syria', lat: 35.0, lng: 38.0, type: 'country', description: 'instability, refugees, human rights', region: 'Asia' },
+            { name: 'India', lat: 20.0, lng: 77.0, type: 'country', description: 'population, growing economy, geopolitics', region: 'Asia' },
+
+            // UNSC permanent members (treated as countries)
+            { name: 'China (UNSC - permanent)', lat: 35.8617, lng: 104.1954, type: 'country', description: 'UNSC permanent member: China', region: 'Asia' },
+            { name: 'France (UNSC - permanent)', lat: 46.2276, lng: 2.2137, type: 'country', description: 'UNSC permanent member: France', region: 'Europe' },
+            { name: 'Russia (UNSC - permanent)', lat: 61.5240, lng: 105.3188, type: 'country', description: 'UNSC permanent member: Russia', region: 'Eurasia' },
+            { name: 'United Kingdom (UNSC - permanent)', lat: 55.3781, lng: -3.4360, type: 'country', description: 'UNSC permanent member: United Kingdom', region: 'Europe' },
+            { name: 'United States (UNSC - permanent)', lat: 37.0902, lng: -95.7129, type: 'country', description: 'UNSC permanent member: United States', region: 'NA' },
+
+            // rotating members / years (also countries)
+            { name: 'Algeria (UNSC 2025)', lat: 28.0339, lng: 1.6596, type: 'country', description: 'UNSC rotating member (2025): Algeria', region: 'Africa' },
+            { name: 'Denmark (UNSC 2026)', lat: 56.2639, lng: 9.5018, type: 'country', description: 'UNSC rotating member (2026): Denmark', region: 'Europe' },
+            { name: 'Greece (UNSC 2026)', lat: 39.0742, lng: 21.8243, type: 'country', description: 'UNSC rotating member (2026): Greece', region: 'Europe' },
+            { name: 'Guyana (UNSC 2025)', lat: 4.8604, lng: -58.9302, type: 'country', description: 'UNSC rotating member (2025): Guyana', region: 'SA' },
+            { name: 'Pakistan (UNSC 2026)', lat: 30.3753, lng: 69.3451, type: 'country', description: 'UNSC rotating member (2026): Pakistan', region: 'Asia' },
+            { name: 'Panama (UNSC 2026)', lat: 8.5380, lng: -80.7821, type: 'country', description: 'UNSC rotating member (2026): Panama', region: 'NA' },
+            { name: 'Republic of Korea (UNSC 2025)', lat: 35.9078, lng: 127.7669, type: 'country', description: 'UNSC rotating member (2025): Republic of Korea (South Korea)', region: 'Asia' },
+            { name: 'Sierra Leone (UNSC 2025)', lat: 8.4606, lng: -11.7799, type: 'country', description: 'UNSC rotating member (2025): Sierra Leone', region: 'Africa' },
+            { name: 'Slovenia (UNSC 2025)', lat: 46.1512, lng: 14.9955, type: 'country', description: 'UNSC rotating member (2025): Slovenia', region: 'Europe' },
+            { name: 'Somalia (UNSC 2026)', lat: 5.1521, lng: 46.1996, type: 'country', description: 'UNSC rotating member (2026): Somalia', region: 'Africa' }
+        ];
+
+        // ---------- quiz state ----------
+        let map;
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let questions = [];
+        let answered = false;
+        let currentMarker = null;
+        let highlightMarker = null;
+        let currentQuestion = null;
+
+        // init map with a no-label basemap
+        function initMap() {
+            map = L.map('map', {
+                zoomControl: true,
+                scrollWheelZoom: true,
+                doubleClickZoom: true,
+                boxZoom: true,
+                keyboard: true
+            }).setView([20, 0], 2);
+
+            // Carto light_nolabels (no place/country/ocean text)
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', {
+                attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+                subdomains: 'abcd',
+                maxZoom: 19
+            }).addTo(map);
+        }
+
+        // shuffle utility
+        function shuffleArray(array) {
+            const shuffled = [...array];
+            for (let i = shuffled.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+            }
+            return shuffled;
+        }
+
+        // generate questions for ALL locations — options will be ALL names from the same type
+        function generateQuestions() {
+            const shuffled = shuffleArray(locations);
+            questions = shuffled.map(location => {
+                const correctAnswer = location.name;
+                // gather all names from the same type; if type missing, fallback to all names
+                let sameTypeNames = locations.filter(l => l.type === location.type).map(l => l.name);
+                if (!sameTypeNames || sameTypeNames.length === 0) {
+                    sameTypeNames = locations.map(l => l.name);
+                }
+                // shuffle the list of same-type names (so order varies)
+                const options = shuffleArray(sameTypeNames.slice());
+                return { ...location, options, correctAnswer };
+            });
+
+            document.getElementById('total-q').textContent = questions.length;
+            document.getElementById('total-score').textContent = questions.length;
+        }
+
+        // show question
+        function showQuestion() {
+            if (currentQuestionIndex >= questions.length) {
+                showFinalScore();
+                return;
+            }
+
+            currentQuestion = questions[currentQuestionIndex];
+            answered = false;
+
+            document.getElementById('current-q').textContent = currentQuestionIndex + 1;
+            document.getElementById('score').textContent = score;
+            document.getElementById('hint-text').textContent = currentQuestion.description;
+
+            // remove previous markers
+            if (currentMarker) { map.removeLayer(currentMarker); currentMarker = null; }
+            if (highlightMarker) { map.removeLayer(highlightMarker); highlightMarker = null; }
+
+            // pulsing mystery marker (no name in popup initially)
+            const customIcon = L.divIcon({ className: 'mystery-marker', iconSize: [20,20], iconAnchor: [10,10] });
+            currentMarker = L.marker([currentQuestion.lat, currentQuestion.lng], { icon: customIcon })
+                .addTo(map)
+                .bindPopup(`Coordinates: ${currentQuestion.lat.toFixed(4)}°, ${currentQuestion.lng.toFixed(4)}°<br>Region: ${currentQuestion.region}`);
+
+            // highlight circle + permanent tooltip
+            highlightMarker = L.circleMarker([currentQuestion.lat, currentQuestion.lng], {
+                radius: 30,
+                weight: 2,
+                color: '#ff9800',
+                fillColor: '#ffb74d',
+                fillOpacity: 0.10,
+                interactive: false
+            }).addTo(map);
+
+            highlightMarker.bindTooltip('Test Location', {
+                permanent: true,
+                direction: 'top',
+                offset: [0, -34],
+                className: 'test-tooltip'
+            }).openTooltip();
+
+            // adjust zoom heuristically
+            let zoomDefault = 6;
+            if (currentQuestion.type === 'water') zoomDefault = 4;
+            if (currentQuestion.type === 'city') zoomDefault = 7;
+            if (currentQuestion.type === 'country') zoomDefault = 5;
+            map.setView([currentQuestion.lat, currentQuestion.lng], zoomDefault);
+
+            // populate options with ALL same-type names
+            const optionsGrid = document.getElementById('options-grid');
+            optionsGrid.innerHTML = '';
+            currentQuestion.options.forEach(option => {
+                const btn = document.createElement('button');
+                btn.className = 'option-btn';
+                btn.textContent = option;
+                btn.onclick = () => selectAnswer(option);
+                optionsGrid.appendChild(btn);
+            });
+
+            document.getElementById('result-message').style.display = 'none';
+            document.getElementById('next-btn').style.display = 'none';
+        }
+
+        // handle selection
+        function selectAnswer(selectedAnswer) {
+            if (answered) return;
+            answered = true;
+
+            const question = currentQuestion;
+            const isCorrect = selectedAnswer === question.correctAnswer;
+
+            if (isCorrect) {
+                score++;
+                document.getElementById('score').textContent = score;
+            }
+
+            // update buttons
+            const buttons = document.querySelectorAll('.option-btn');
+            buttons.forEach(button => {
+                button.disabled = true;
+                const text = button.textContent;
+                if (text === question.correctAnswer) {
+                    button.classList.add('correct');
+                    button.innerHTML = text + '<span class="result-indicator"> ✅</span>';
+                } else if (text === selectedAnswer && !isCorrect) {
+                    button.classList.add('incorrect');
+                    button.innerHTML = text + '<span class="result-indicator"> ❌</span>';
+                } else {
+                    button.classList.add('neutral');
+                }
+            });
+
+            // show message
+            const resultMessage = document.getElementById('result-message');
+            resultMessage.style.display = 'block';
+            if (isCorrect) {
+                resultMessage.className = 'result-message correct';
+                resultMessage.textContent = 'Correct!';
+            } else {
+                resultMessage.className = 'result-message incorrect';
+                resultMessage.textContent = `Wrong — correct answer: ${question.correctAnswer}.`;
+            }
+
+            // reveal name + details in popup
+            if (currentMarker) {
+                currentMarker.bindPopup(
+                    `<strong>${question.correctAnswer}</strong><br>${question.description}<br>Coordinates: ${question.lat.toFixed(4)}°, ${question.lng.toFixed(4)}°<br>Type: ${question.type}`
+                ).openPopup();
+            }
+
+            document.getElementById('next-btn').style.display = 'inline-block';
+            document.getElementById('next-btn').onclick = nextQuestion;
+        }
+
+        function nextQuestion() {
+            currentQuestionIndex++;
+            showQuestion();
+        }
+
+        function showFinalScore() {
+            document.getElementById('question-section').style.display = 'none';
+            const finalScore = document.getElementById('final-score');
+            const scoreDisplay = document.getElementById('final-score-display');
+            const finalMessage = document.getElementById('final-message');
+            const percentage = Math.round((score / questions.length) * 100);
+
+            scoreDisplay.textContent = `${score}/${questions.length}`;
+            if (percentage >= 85) {
+                scoreDisplay.className = 'score-display score-excellent';
+                finalMessage.textContent = `Excellent — ${percentage}% correct!`;
+            } else if (percentage >= 60) {
+                scoreDisplay.className = 'score-display score-good';
+                finalMessage.textContent = `Good job — ${percentage}% correct.`;
+            } else {
+                scoreDisplay.className = 'score-display score-poor';
+                finalMessage.textContent = `Keep practicing — ${percentage}% correct.`;
+            }
+
+            finalScore.style.display = 'block';
+        }
+
+        function restartQuiz() {
+            currentQuestionIndex = 0;
+            score = 0;
+            answered = false;
+            if (currentMarker) { map.removeLayer(currentMarker); currentMarker = null; }
+            if (highlightMarker) { map.removeLayer(highlightMarker); highlightMarker = null; }
+            document.getElementById('question-section').style.display = 'block';
+            document.getElementById('final-score').style.display = 'none';
+            generateQuestions();
+            showQuestion();
+        }
+
+        // initialize
+        document.addEventListener('DOMContentLoaded', () => {
+            initMap();
+            generateQuestions();
+            showQuestion();
+        });
+    </script>
+</body>
+</html>
